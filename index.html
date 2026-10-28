@@ -101,7 +101,6 @@
     color: var(--tile-ink); font-weight: 800; font-size: calc(var(--cell) * .48);
     display: flex; align-items: center; justify-content: center; position: relative;
     box-shadow: inset 0 -3px 0 rgba(0,0,0,.15);
-    transition: transform .12s, box-shadow .12s;
     padding-top: 6%;
   }
   .tile .fruit::before {
@@ -143,6 +142,7 @@
   #selbox {
     position: absolute; border: 3px dashed var(--accent); border-radius: 10px;
     background: rgba(255, 107, 61, .08); pointer-events: none; display: none; z-index: 4;
+    will-change: left, top, width, height;
   }
   #selbox.ok { border-style: solid; border-color: var(--good); background: rgba(43, 182, 115, .15); }
   #selbox em {
@@ -217,6 +217,16 @@
   #soloStatus:empty { display: none; }
   #soloStatus.big { font-size: 64px; font-weight: 800; color: var(--accent); line-height: 1.2; margin: 8px 0; }
   #inviteOv { z-index: 30; }
+  .hcbox { justify-content: center; margin: 0 0 12px; color: var(--muted); font-size: 15px; }
+  .hcbox input {
+    font: inherit; font-weight: 700; width: 72px; text-align: center; padding: 4px 8px; border-radius: 10px;
+    border: 2px solid var(--line); background: var(--bg); color: var(--ink); outline: none; user-select: text; -webkit-user-select: text;
+  }
+  .hcbox input:focus { border-color: var(--accent); }
+  .hcbox[hidden] { display: none; }
+  #inviteLeft { display: block; }
+  #inviteHc { display: block; color: var(--accent); font-weight: 700; }
+  #inviteHc:empty { display: none; }
   #toast {
     position: fixed; left: 50%; bottom: 24px; transform: translate(-50%, 20px); z-index: 40; opacity: 0;
     background: var(--ink); color: var(--panel); padding: 8px 16px; border-radius: 12px; font-weight: 700;
@@ -395,6 +405,7 @@
     <h2>⚔️ Solo 1 vs 1</h2>
     <p>Mời một người đang online. Hai bạn chơi <b>cùng một bàn</b> trong 2 phút,
       ai nhiều điểm hơn thắng: <b>thắng +1</b>, <b>thua −1</b> trên BXH Solo.</p>
+    <label class="hcbox" id="hcBox">Chấp đối thủ <input type="number" id="soloHc" min="0" max="999" step="1" inputmode="numeric" value="0"> điểm</label>
     <div id="soloStatus"></div>
     <ol class="lb" id="onlineList"></ol>
     <div class="row">
@@ -407,7 +418,7 @@
 <div class="overlay hidden" id="inviteOv">
   <div class="card">
     <h2>⚔️ Lời mời solo</h2>
-    <p><b id="inviteFrom"></b> muốn solo với bạn!<br><small id="inviteLeft"></small></p>
+    <p><b id="inviteFrom"></b> muốn solo với bạn!<span id="inviteHc"></span><small id="inviteLeft"></small></p>
     <div class="row">
       <button class="primary" id="inviteYes">✓ Nhận</button>
       <button id="inviteNo">✕ Từ chối</button>
@@ -625,8 +636,10 @@
   }
 
   // ---------- Selection ----------
+  // The board rect is cached while dragging so pointermove never forces a layout
+  let boardRect = null;
   function boardPoint(e) {
-    const b = board.getBoundingClientRect();
+    const b = boardRect || board.getBoundingClientRect();
     return { x: e.clientX - b.left - 3 - pad, y: e.clientY - b.top - 3 - pad };
   }
 
@@ -662,6 +675,7 @@
 
   function endDrag(commit) {
     if (!drag) return;
+    cancelAnimationFrame(drag.raf); boardRect = null;
     const sum = selected.reduce((s, [r, c]) => s + grid[r][c], 0);
     selected.forEach(([r, c]) => tiles[r][c].classList.remove('sel'));
     if (commit && sum === 10) clearCells(selected);
@@ -797,11 +811,12 @@
     }
     // Full-board mode also takes over the whole screen where the browser allows it (not iPhone Safari)
     if (mode === 'full' && !document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {});
-    score = 0; timeLeft = timeFor(mode); running = true;
-    $('score').textContent = 0;
+    // Solo handicap: the player being given points starts with them already on the board
+    score = mode === 'solo' ? solo.myBonus : 0; timeLeft = timeFor(mode); running = true;
+    $('score').textContent = score;
     $('best').textContent = store.get('best-' + (mode === 'solo' ? 'classic' : mode), 0);
     $('oppStat').classList.toggle('hidden', mode !== 'solo');
-    if (mode === 'solo') { $('oppName').textContent = solo.opp.name; $('oppScore').textContent = 0; }
+    if (mode === 'solo') { $('oppName').textContent = solo.opp.name; $('oppScore').textContent = solo.oppScore; }
     $('againBtn').textContent = mode === 'solo' ? '⚔️ Solo tiếp' : '↻ Chơi lại';
     $('timeLabel').textContent = mode === 'zen' ? 'Thư giãn' : 'Thời gian';
     $('hintBtn').title = mode === 'zen' ? 'Gợi ý' : `Gợi ý (−${HINT_COST} giây)`;
@@ -1001,7 +1016,13 @@
     $('soloStatus').textContent = text;
     $('soloStatus').classList.toggle('big', !!big);
     $('onlineList').hidden = !!solo;
+    $('hcBox').hidden = !!solo;
   }
+  // Points the inviter gives their opponent (e.g. 15 → the invitee starts the match at 15)
+  const clampHc = v => Math.max(0, Math.min(999, Math.floor(+v) || 0));
+  const soloHc = () => clampHc($('soloHc').value);
+  $('soloHc').value = clampHc(store.get('solo-hc', 0));
+  $('soloHc').onchange = () => { $('soloHc').value = soloHc(); store.set('solo-hc', soloHc()); renderOnline(); };
 
   function renderOnline() {
     const list = $('onlineList');
@@ -1015,7 +1036,7 @@
       if (p.busy) return add(span('nm', p.name), span('st', 'đang solo'));
       if (sameName(p.name, playerName)) return add(span('nm', p.name), span('st', 'trùng tên bạn'));
       const b = document.createElement('button');
-      b.textContent = outInvite?.to === p.key ? 'Đang chờ…' : 'Mời';
+      b.textContent = outInvite?.to === p.key ? 'Đang chờ…' : soloHc() ? `Mời (chấp ${soloHc()})` : 'Mời';
       b.disabled = !!(outInvite || solo);
       b.onclick = () => sendInvite(p);
       add(span('nm', p.name), b);
@@ -1033,8 +1054,9 @@
   function sendInvite(p) {
     if (outInvite || solo) return;
     const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
-    outInvite = { id, to: p.key, name: p.name };
-    lobbySend('invite', { id, to: p.key, from: myKey, name: playerName });
+    const hc = soloHc();
+    outInvite = { id, to: p.key, name: p.name, hc };
+    lobbySend('invite', { id, to: p.key, from: myKey, name: playerName, hc });
     outInvite.t = setTimeout(() => {
       if (outInvite?.id !== id) return;
       lobbySend('cancel', { id, to: p.key });
@@ -1048,14 +1070,16 @@
     if (outInvite?.id !== p.id) return;
     clearTimeout(outInvite.t);
     const o = outInvite; outInvite = null;
-    if (p.ok) startSolo(o.id, true, { key: p.from, name: p.name || o.name });
+    if (p.ok) startSolo(o.id, true, { key: p.from, name: p.name || o.name }, o.hc);
     else { toast(p.busy ? `${o.name} đang bận` : `${o.name} đã từ chối`); renderOnline(); }
   }
 
   function gotInvite(p) {
     if (solo || inInvite) return lobbySend('reply', { id: p.id, to: p.from, from: myKey, ok: false, busy: true });
+    p.hc = clampHc(p.hc);
     inInvite = p;
     $('inviteFrom').textContent = p.name;
+    $('inviteHc').textContent = p.hc ? `🎁 Chấp bạn ${p.hc} điểm` : '';
     let left = INVITE_TTL;
     const tick = () => {
       if (left <= 0) return answerInvite(false);
@@ -1076,17 +1100,18 @@
     if (!p) return;
     closeInvite();
     lobbySend('reply', { id: p.id, to: p.from, from: myKey, name: playerName, ok });
-    if (ok) startSolo(p.id, false, { key: p.from, name: p.name });
+    if (ok) startSolo(p.id, false, { key: p.from, name: p.name }, p.hc);
   }
 
-  function startSolo(id, host, opp) {
+  // hc = points the host (inviter) gives the invitee; both sides start from it so live scores match
+  function startSolo(id, host, opp, hc = 0) {
     if (outInvite) { clearTimeout(outInvite.t); lobbySend('cancel', { id: outInvite.id, to: outInvite.to }); outInvite = null; }
     if (running) { running = false; clearInterval(timer); endDrag(false); clearHint(); } // abandon a single-player game in progress
     ['startOv', 'endOv', 'lbOv', 'customOv'].forEach(o => $(o).classList.add('hidden'));
-    const s = solo = { id, host, opp, oppScore: 0, myFinal: null, oppFinal: null, started: false, done: false };
+    const s = solo = { id, host, opp, hc, myBonus: host ? 0 : hc, oppScore: host ? hc : 0, myFinal: null, oppFinal: null, started: false, done: false };
     lobby?.track(lobbyState());
     $('soloOv').classList.remove('hidden');
-    soloStatus(`Đang kết nối với ${opp.name}…`);
+    soloStatus(`Đang kết nối với ${opp.name}…` + (hc ? host ? ` (bạn chấp ${hc} điểm)` : ` (được chấp ${hc} điểm)` : ''));
     const ch = s.ch = sb.channel('keoso-solo-' + id, { config: { presence: { key: myKey }, broadcast: { self: false } } });
     ch.on('presence', { event: 'sync' }, () => {
       if (solo !== s) return;
@@ -1153,7 +1178,8 @@
     s.done = true;
     const me = s.myFinal, op = s.oppFinal, res = s.forfeit ? 1 : Math.sign(me - op);
     $('endReason').textContent = res > 0 ? '🏆 Bạn thắng!' : res < 0 ? '😢 Bạn thua!' : '🤝 Hoà!';
-    $('endInfo').textContent = `Bạn ${me} – ${op} ${s.opp.name}` + (s.forfeit ? ' (đối thủ bỏ trận)' : '');
+    $('endInfo').textContent = `Bạn ${me} – ${op} ${s.opp.name}` + (s.forfeit ? ' (đối thủ bỏ trận)' : '') +
+      (s.hc ? s.host ? ` · bạn chấp ${s.hc} điểm` : ` · được chấp ${s.hc} điểm` : '');
     $('endRank').textContent = res > 0 ? '+1 điểm solo' : res < 0 ? '−1 điểm solo' : 'Hoà: không cộng, không trừ';
     const [p1, p2, s1, s2] = s.host ? [playerName, s.opp.name, me, op] : [s.opp.name, playerName, op, me];
     const winner = res === 0 ? null : (res > 0) === s.host ? 1 : 2;
@@ -1191,15 +1217,22 @@
   stage.addEventListener('pointerdown', e => {
     if (!running || e.button > 0) return;
     stage.setPointerCapture(e.pointerId);
+    boardRect = board.getBoundingClientRect();
     const p = boardPoint(e);
     drag = { a: p, b: p, id: e.pointerId };
     updateSelection();
   });
   stage.addEventListener('pointermove', e => {
     if (!drag || e.pointerId !== drag.id) return;
-    drag.b = boardPoint(e); updateSelection();
+    drag.b = boardPoint(e);
+    // Mice/touchscreens can fire several moves per frame — redraw the selection once per frame
+    if (!drag.raf) drag.raf = requestAnimationFrame(() => { if (drag) { drag.raf = 0; updateSelection(); } });
   });
-  stage.addEventListener('pointerup', e => { if (drag && e.pointerId === drag.id) endDrag(true); });
+  stage.addEventListener('pointerup', e => {
+    if (!drag || e.pointerId !== drag.id) return;
+    drag.b = boardPoint(e); updateSelection(); // apply the last move before committing
+    endDrag(true);
+  });
   stage.addEventListener('pointercancel', () => endDrag(false));
   window.addEventListener('resize', layout);
 

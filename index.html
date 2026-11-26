@@ -219,6 +219,8 @@
   #inviteOv { z-index: 30; }
   .hcbox { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; justify-content: center; margin: 0 0 12px; color: var(--muted); font-size: 15px; }
   .hcbox button { padding: 4px 12px; font-size: 15px; }
+  .hcbox input#roomCode { width: 96px; letter-spacing: 3px; }
+  #soloStatus b.code { color: var(--accent); font-size: 22px; letter-spacing: 3px; }
   .live { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; padding: 6px 16px 0; }
   .live.hidden { display: none; }
   .live span {
@@ -422,6 +424,9 @@
     <div class="hcbox" id="groupBox">👥 Solo nhóm
       <input type="number" id="groupSize" min="3" max="10" step="1" inputmode="numeric" value="3"> người
       <button class="primary" id="groupCreate">Tạo phòng</button></div>
+    <div class="hcbox" id="codeBox">🔑 Có mã phòng?
+      <input id="roomCode" maxlength="4" inputmode="numeric" placeholder="1234" autocomplete="off" enterkeyhint="go">
+      <button id="roomJoin">Vào phòng</button></div>
     <label class="hcbox" id="hcBox">1 vs 1 · chấp đối thủ <input type="number" id="soloHc" min="0" max="999" step="1" inputmode="numeric" value="0"> điểm</label>
     <div id="soloStatus"></div>
     <ol class="lb" id="onlineList"></ol>
@@ -1031,18 +1036,35 @@
   // A group room is advertised on its host's lobby presence until the match starts
   const lobbyState = () => ({
     name: playerName, busy: !!solo || !!room,
-    room: room?.host && !room.cd ? { id: room.id, size: room.size, n: Math.max(1, room.members.length) } : null
+    room: room?.host && !room.cd ? { id: room.id, code: room.code, size: room.size, n: Math.max(1, room.members.length) } : null
   });
   const lobbySend = (event, payload) => lobby?.send({ type: 'broadcast', event, payload });
   const soloSend = (event, payload) => solo?.ch?.send({ type: 'broadcast', event, payload });
   const roomSend = (event, payload) => room?.ch?.send({ type: 'broadcast', event, payload });
 
+  // Supabase kicks a client off the channel when it updates its presence too often
+  // ("Client presence rate limit exceeded"), so lobby updates are de-duplicated and spaced out.
+  const LOBBY_GAP = 2500;
+  let lobbyReady = false, lobbySent = '', lobbyLast = 0, lobbyT = null;
+  function updateLobby() {
+    clearTimeout(lobbyT);
+    if (!lobby || !lobbyReady) return;
+    const st = JSON.stringify(lobbyState());
+    if (st === lobbySent) return;
+    const wait = lobbyLast + LOBBY_GAP - Date.now();
+    if (wait > 0) { lobbyT = setTimeout(updateLobby, wait); return; }
+    lobbySent = st; lobbyLast = Date.now();
+    lobby.track(JSON.parse(st));
+  }
+
   function joinLobby() {
     if (!sb || !playerName) return;
-    if (lobby) return void lobby.track(lobbyState());
-    lobby = sb.channel('keoso-lobby', { config: { presence: { key: myKey }, broadcast: { self: false } } });
-    lobby.on('presence', { event: 'sync' }, () => {
-      online = Object.entries(lobby.presenceState())
+    if (lobby) return void updateLobby();
+    const ch = lobby = sb.channel('keoso-lobby', { config: { presence: { key: myKey }, broadcast: { self: false } } });
+    lobbyReady = false; lobbySent = '';
+    ch.on('presence', { event: 'sync' }, () => {
+      if (lobby !== ch) return;
+      online = Object.entries(ch.presenceState())
         .filter(([k, metas]) => k !== myKey && metas.length && metas[metas.length - 1].name)
         .map(([key, metas]) => ({ key, ...metas[metas.length - 1] }));
       $('onlineCount').textContent = online.length || '';
@@ -1057,17 +1079,26 @@
         }, 3000);
       renderOnline();
     });
-    lobby.on('broadcast', { event: 'invite' }, ({ payload: p }) => { if (p.to === myKey) gotInvite(p); });
-    lobby.on('broadcast', { event: 'reply' }, ({ payload: p }) => { if (p.to === myKey) gotReply(p); });
-    lobby.on('broadcast', { event: 'cancel' }, ({ payload: p }) => { if (p.to === myKey && inInvite?.id === p.id) closeInvite(); });
-    lobby.subscribe(st => { if (st === 'SUBSCRIBED') lobby.track(lobbyState()); });
+    ch.on('broadcast', { event: 'invite' }, ({ payload: p }) => { if (p.to === myKey) gotInvite(p); });
+    ch.on('broadcast', { event: 'reply' }, ({ payload: p }) => { if (p.to === myKey) gotReply(p); });
+    ch.on('broadcast', { event: 'cancel' }, ({ payload: p }) => { if (p.to === myKey && inInvite?.id === p.id) closeInvite(); });
+    ch.subscribe(st => {
+      if (lobby !== ch) return;
+      if (st === 'SUBSCRIBED') { lobbyReady = true; lobbySent = ''; updateLobby(); return; }
+      // Kicked / dropped: drop this channel and join again shortly
+      if (st === 'CLOSED' || st === 'CHANNEL_ERROR' || st === 'TIMED_OUT') {
+        lobby = null; lobbyReady = false; clearTimeout(lobbyT);
+        sb.removeChannel(ch);
+        setTimeout(joinLobby, 3000);
+      }
+    });
   }
 
   function soloStatus(text, big) {
     $('soloStatus').textContent = text;
     $('soloStatus').classList.toggle('big', !!big);
     $('onlineList').hidden = !!solo || !!room?.cd;
-    $('hcBox').hidden = $('groupBox').hidden = !!solo || !!room;
+    $('hcBox').hidden = $('groupBox').hidden = $('codeBox').hidden = !!solo || !!room;
   }
   // Points the inviter gives their opponent (e.g. 15 → the invitee starts the match at 15)
   const clampHc = v => Math.max(0, Math.min(999, Math.floor(+v) || 0));
@@ -1090,8 +1121,8 @@
       const b = document.createElement('button'), full = p.room.n >= p.room.size;
       b.textContent = full ? 'Đã đủ' : 'Vào phòng';
       b.disabled = full || !!(outInvite || solo) || sameName(p.name, playerName);
-      b.onclick = () => joinRoom({ id: p.room.id, size: clampGroup(p.room.size), hostKey: p.key, hostName: p.name }, false);
-      add(span('nm', '👥 Phòng của ' + p.name), span('st', `${p.room.n}/${p.room.size} người`), b);
+      b.onclick = () => joinRoomOf(p);
+      add(span('nm', '👥 Phòng của ' + p.name), span('st', (p.room.code ? `mã ${p.room.code} · ` : '') + `${p.room.n}/${p.room.size} người`), b);
     });
     online.forEach(p => {
       if (p.room) return;
@@ -1172,7 +1203,7 @@
     if (running) { running = false; clearInterval(timer); endDrag(false); clearHint(); } // abandon a single-player game in progress
     ['startOv', 'endOv', 'lbOv', 'customOv'].forEach(o => $(o).classList.add('hidden'));
     const s = solo = { id, host, opp, hc, myBonus: host ? 0 : hc, oppScore: host ? hc : 0, myFinal: null, oppFinal: null, started: false, done: false };
-    lobby?.track(lobbyState());
+    updateLobby();
     $('soloOv').classList.remove('hidden');
     soloStatus(`Đang kết nối với ${opp.name}…` + (hc ? host ? ` (bạn chấp ${hc} điểm)` : ` (được chấp ${hc} điểm)` : ''));
     const ch = s.ch = sb.channel('keoso-solo-' + id, { config: { presence: { key: myKey }, broadcast: { self: false } } });
@@ -1263,7 +1294,7 @@
     clearTimeout(s.wait); clearTimeout(s.cd); clearTimeout(s.leaveT);
     if (s.ch) sb.removeChannel(s.ch);
     solo = null;
-    lobby?.track(lobbyState());
+    updateLobby();
     soloStatus('');
   }
 
@@ -1284,13 +1315,47 @@
     if (outInvite) return toast('Bạn đang chờ trả lời lời mời 1 vs 1');
     if (solo || room) return;
     const id = 'g' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
-    joinRoom({ id, size: groupSize(), hostKey: myKey, hostName: playerName }, true);
+    // Short 4-digit code to share; avoid codes of rooms currently open
+    const used = new Set(online.map(p => p.room?.code).filter(Boolean));
+    let code;
+    do code = String(1000 + Math.floor(Math.random() * 9000)); while (used.has(code));
+    joinRoom({ id, code, size: groupSize(), hostKey: myKey, hostName: playerName }, true);
   };
+
+  const joinRoomOf = p => joinRoom({ id: p.room.id, code: p.room.code, size: clampGroup(p.room.size), hostKey: p.key, hostName: p.name }, false);
+
+  // Join by typed room code: look the code up among rooms advertised on the lobby
+  // The online list can lag a few seconds behind a freshly created room, so keep looking briefly
+  let codeSearch = null;
+  function joinByCode(tries = 0) {
+    clearTimeout(codeSearch);
+    const code = $('roomCode').value.replace(/\D/g, '');
+    $('roomCode').value = code;
+    if (!sb) return toast('Chế độ nhóm cần mạng');
+    if (code.length !== 4) return toast('Mã phòng gồm 4 chữ số');
+    if (outInvite) return toast('Bạn đang chờ trả lời lời mời 1 vs 1');
+    if (solo || room) return;
+    const p = online.find(x => x.room?.code === code);
+    if (!p && tries < 12) {
+      $('roomJoin').disabled = true; $('roomJoin').textContent = 'Đang tìm…';
+      codeSearch = setTimeout(() => joinByCode(tries + 1), 500);
+      return;
+    }
+    $('roomJoin').disabled = false; $('roomJoin').textContent = 'Vào phòng';
+    if (!p) return toast(`Không tìm thấy phòng ${code} (sai mã, phòng đã bắt đầu hoặc đã huỷ)`);
+    if (p.room.n >= p.room.size) return toast(`Phòng ${code} đã đủ người`);
+    if (sameName(p.name, playerName)) return toast('Chủ phòng trùng tên bạn — hãy đổi tên');
+    $('roomCode').value = '';
+    joinRoomOf(p);
+  }
+  $('roomJoin').onclick = () => joinByCode();
+  $('roomCode').onkeydown = e => { if (e.key === 'Enter') joinByCode(); };
+  $('roomCode').oninput = () => { $('roomCode').value = $('roomCode').value.replace(/\D/g, '').slice(0, 4); };
 
   function joinRoom(info, host) {
     if (solo || room || outInvite || !sb) return;
     const r = room = {
-      id: info.id, size: info.size, hostKey: info.hostKey, hostName: info.hostName, host,
+      id: info.id, code: info.code || '', size: info.size, hostKey: info.hostKey, hostName: info.hostName, host,
       members: [], players: null, scores: {}, finals: {}, left: new Set(), leaveT: {},
       cd: false, started: false, done: false
     };
@@ -1317,7 +1382,7 @@
     if (!host) r.wait = setTimeout(() => {
       if (room === r && !r.seenHost) { toast('Không vào được phòng'); leaveRoom(r); }
     }, 10000);
-    lobby?.track(lobbyState());
+    updateLobby();
     soloStatus('Đang vào phòng…');
     renderOnline();
   }
@@ -1331,7 +1396,7 @@
     const here = k => r.members.some(m => m.key === k);
     if (!r.cd) {
       if (r.host) {
-        lobby?.track(lobbyState());
+        updateLobby();
         if (r.members.length >= r.size) return hostGo(r);
       } else {
         if (here(r.hostKey)) { r.seenHost = true; clearTimeout(r.wait); }
@@ -1373,7 +1438,7 @@
     r.cd = true;
     r.players = players.slice(0, MAX_GROUP).map(p => ({ key: String(p.key), name: String(p.name).slice(0, 20) }));
     r.players.forEach(p => { r.scores[p.key] = 0; });
-    lobby?.track(lobbyState());
+    updateLobby();
     ['startOv', 'endOv', 'lbOv', 'customOv'].forEach(o => $(o).classList.add('hidden'));
     $('soloOv').classList.remove('hidden');
     let n = SOLO_COUNTDOWN;
@@ -1394,6 +1459,12 @@
     if (r.cd) return;
     const n = r.members.length || 1;
     soloStatus(`👥 ${r.host ? 'Phòng của bạn' : 'Phòng của ' + r.hostName} · ${n}/${r.size} người — đang chờ đủ người…`);
+    if (r.code) {
+      const c = $('soloStatus');
+      c.append(document.createElement('br'), 'Mã phòng: ',
+        Object.assign(document.createElement('b'), { className: 'code', textContent: r.code }));
+      if (r.host) c.append(document.createElement('br'), Object.assign(document.createElement('small'), { textContent: 'Gửi mã này cho bạn bè để họ vào phòng' }));
+    }
     r.members.forEach(m => add(span('nm', m.name),
       span('st', m.key === r.hostKey ? 'chủ phòng' : m.key === myKey ? 'bạn' : '')));
     const li = add(); li.className = 'msg';
@@ -1480,7 +1551,7 @@
     if (r.host && !r.cd) roomSend('close', {});
     if (r.ch) sb.removeChannel(r.ch);
     room = null;
-    lobby?.track(lobbyState());
+    updateLobby();
     soloStatus(''); renderOnline(); renderLive();
   }
 

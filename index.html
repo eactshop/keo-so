@@ -217,7 +217,18 @@
   #soloStatus:empty { display: none; }
   #soloStatus.big { font-size: 64px; font-weight: 800; color: var(--accent); line-height: 1.2; margin: 8px 0; }
   #inviteOv { z-index: 30; }
-  .hcbox { justify-content: center; margin: 0 0 12px; color: var(--muted); font-size: 15px; }
+  .hcbox { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; justify-content: center; margin: 0 0 12px; color: var(--muted); font-size: 15px; }
+  .hcbox button { padding: 4px 12px; font-size: 15px; }
+  .live { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; padding: 6px 16px 0; }
+  .live.hidden { display: none; }
+  .live span {
+    background: var(--panel); border: 2px solid var(--line); border-radius: 99px; padding: 0 10px; font-weight: 700;
+    font-size: 14px; box-shadow: var(--shadow); max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .live span.me { border-color: var(--good); }
+  .live span.out { opacity: .5; text-decoration: line-through; }
+  .grank { display: block; color: var(--ink); font-weight: 700; }
+  .grank.me { color: var(--good); }
   .hcbox input {
     font: inherit; font-weight: 700; width: 72px; text-align: center; padding: 4px 8px; border-radius: 10px;
     border: 2px solid var(--line); background: var(--bg); color: var(--ink); outline: none; user-select: text; -webkit-user-select: text;
@@ -293,6 +304,7 @@
   </div>
 </header>
 <div class="timebar" id="timebar"><i></i></div>
+<div class="live hidden" id="live"></div>
 <div id="stage">
   <div id="board"><div id="selbox"><em>0</em></div></div>
 </div>
@@ -388,6 +400,7 @@
       <button data-lb="full">🖥️ Full màn</button>
       <button data-lb="zen">🌿 Thư giãn</button>
       <button data-lb="solo">⚔️ Solo</button>
+      <button data-lb="group">👥 Nhóm</button>
     </div>
     <div class="tabs sub">
       <button data-period="day">Hôm nay</button>
@@ -402,10 +415,14 @@
 
 <div class="overlay hidden" id="soloOv">
   <div class="card">
-    <h2>⚔️ Solo 1 vs 1</h2>
-    <p>Mời một người đang online. Hai bạn chơi <b>cùng một bàn</b> trong 2 phút,
-      ai nhiều điểm hơn thắng: <b>thắng +1</b>, <b>thua −1</b> trên BXH Solo.</p>
-    <label class="hcbox" id="hcBox">Chấp đối thủ <input type="number" id="soloHc" min="0" max="999" step="1" inputmode="numeric" value="0"> điểm</label>
+    <h2>⚔️ Solo</h2>
+    <p>Mọi người chơi <b>cùng một bàn</b> trong 2 phút, ai nhiều điểm hơn xếp trên.<br>
+      <b>1 vs 1</b>: mời một người online — <b>thắng +1</b>, <b>thua −1</b>.<br>
+      <b>Nhóm</b>: tạo phòng N người — <b>nhất +(N−1)</b>, nhì +(N−2)… <b>bét 0</b>.</p>
+    <div class="hcbox" id="groupBox">👥 Solo nhóm
+      <input type="number" id="groupSize" min="3" max="10" step="1" inputmode="numeric" value="3"> người
+      <button class="primary" id="groupCreate">Tạo phòng</button></div>
+    <label class="hcbox" id="hcBox">1 vs 1 · chấp đối thủ <input type="number" id="soloHc" min="0" max="999" step="1" inputmode="numeric" value="0"> điểm</label>
     <div id="soloStatus"></div>
     <ol class="lb" id="onlineList"></ol>
     <div class="row">
@@ -434,6 +451,7 @@
   const HINT_COST = 10, SHUFFLE_COST = 10;
   // Per-mode time (seconds; zen has none) and landscape board size — portrait screens get it transposed
   const timeFor = m => m === 'full' ? 180 : 120;
+  const isVs = m => m === 'solo' || m === 'group'; // multiplayer: 1v1 or group room
   const sizeFor = m => m === 'full' ? [14, 24] : [10, 17];
   const $ = id => document.getElementById(id);
   // Shared leaderboard (Supabase). Paste the project URL and anon/publishable key here — see supabase.sql
@@ -703,6 +721,7 @@
     score += cells.length;
     $('score').textContent = score;
     if (mode === 'solo') soloSend('score', { s: score });
+    if (mode === 'group') { roomSend('score', { k: myKey, s: score }); renderLive(); }
     sfx.clear(cells.length);
     const p = document.createElement('div');
     p.className = 'popup'; p.textContent = '+' + cells.length;
@@ -797,7 +816,7 @@
     bar.classList.toggle('low', timeLeft <= 20);
   }
 
-  // seed (solo only): both players build the same 10x17 board; portrait screens get it transposed,
+  // seed (solo / group only): all players build the same 10x17 board; portrait screens get it transposed,
   // which keeps exactly the same set of moves
   function start(m, seed) {
     mode = m || mode;
@@ -814,19 +833,19 @@
     // Solo handicap: the player being given points starts with them already on the board
     score = mode === 'solo' ? solo.myBonus : 0; timeLeft = timeFor(mode); running = true;
     $('score').textContent = score;
-    $('best').textContent = store.get('best-' + (mode === 'solo' ? 'classic' : mode), 0);
-    $('oppStat').classList.toggle('hidden', mode !== 'solo');
+    $('best').textContent = store.get('best-' + (isVs(mode) ? 'classic' : mode), 0);
+    $('oppStat').classList.toggle('hidden', !isVs(mode));
     if (mode === 'solo') { $('oppName').textContent = solo.opp.name; $('oppScore').textContent = solo.oppScore; }
-    $('againBtn').textContent = mode === 'solo' ? '⚔️ Solo tiếp' : '↻ Chơi lại';
+    $('againBtn').textContent = isVs(mode) ? '⚔️ Solo tiếp' : '↻ Chơi lại';
     $('timeLabel').textContent = mode === 'zen' ? 'Thư giãn' : 'Thời gian';
     $('hintBtn').title = mode === 'zen' ? 'Gợi ý' : `Gợi ý (−${HINT_COST} giây)`;
     $('shuffleBtn').title = mode === 'zen' ? 'Xáo trộn' : `Xáo trộn (−${SHUFFLE_COST} giây)`;
     $('startOv').classList.add('hidden'); $('endOv').classList.add('hidden');
-    buildBoard(); renderTime();
+    renderLive(); buildBoard(); renderTime();
     clearInterval(timer);
     if (mode !== 'zen') timer = setInterval(() => {
       // paused while a panel is open — except in solo, where the clock must match the opponent's
-      if (mode !== 'solo' && document.querySelector('#customOv:not(.hidden), #lbOv:not(.hidden)')) return;
+      if (!isVs(mode) && document.querySelector('#customOv:not(.hidden), #lbOv:not(.hidden)')) return;
       timeLeft -= 1; renderTime();
       if (timeLeft <= 10 && timeLeft > 0) sfx.warn();
       if (timeLeft <= 0) finish('time');
@@ -837,6 +856,7 @@
     if (!running) return;
     running = false; clearInterval(timer); endDrag(false); clearHint();
     if (mode === 'solo') return soloFinished(reason);
+    if (mode === 'group') return groupFinished(reason);
     const key = 'best-' + mode, prev = store.get(key, 0), total = rows * cols;
     const isBest = score > prev;
     if (isBest) store.set(key, score);
@@ -869,6 +889,10 @@
     }),
     // Rows of { name, points, wins, losses, draws } — see solo_leaderboard in supabase.sql
     solo: (n = 50, period = 'all') => lb.req('rpc/solo_leaderboard', {
+      method: 'POST', body: JSON.stringify({ p_since: periodStart(period)?.toISOString() ?? null, p_limit: n })
+    }),
+    // Rows of { name, points, firsts, plays } — see group_leaderboard in supabase.sql
+    group: (n = 50, period = 'all') => lb.req('rpc/group_leaderboard', {
       method: 'POST', body: JSON.stringify({ p_since: periodStart(period)?.toISOString() ?? null, p_limit: n })
     }),
     add: (m, sc) => lb.req('scores', { method: 'POST', headers: { Prefer: 'return=minimal' }, body: JSON.stringify({ name: playerName, mode: m, score: sc }) })
@@ -915,11 +939,12 @@
     lbMsg('Đang tải…');
     const id = ++lbReq;
     try {
-      const isSolo = lbMode === 'solo';
-      const rows = isSolo ? await lb.solo(50, lbPeriod) : await lb.top(lbMode, 50, lbPeriod, lbSort);
+      const isSolo = lbMode === 'solo', isGroup = lbMode === 'group';
+      const rows = isSolo ? await lb.solo(50, lbPeriod) : isGroup ? await lb.group(50, lbPeriod)
+        : await lb.top(lbMode, 50, lbPeriod, lbSort);
       if (id !== lbReq) return;
       if (!rows.length) return lbMsg(
-        (isSolo ? 'Chưa có trận solo nào' : 'Chưa có ai chơi') +
+        (isSolo ? 'Chưa có trận solo nào' : isGroup ? 'Chưa có trận nhóm nào' : 'Chưa có ai chơi') +
         (lbPeriod === 'all' ? '' : ' ' + { day: 'hôm nay', week: 'tuần này', month: 'tháng này' }[lbPeriod]) +
         ' — hãy là người đầu tiên!');
       const list = $('lbList'); list.innerHTML = '';
@@ -935,6 +960,18 @@
           li.append(span('rk', ['🥇', '🥈', '🥉'][i] || i + 1), span('nm', x.name),
             span('sc on', x.points > 0 ? '+' + x.points : x.points),
             span('sc', `${x.wins}–${x.losses}`, x.draws ? `${x.draws} trận hoà` : ''));
+          list.appendChild(li);
+        });
+        return;
+      }
+      if (isGroup) {
+        head.append(span('sc on', 'Điểm', 'N người: nhất +(N−1), nhì +(N−2)… bét 0'), span('sc', 'Nhất/Ván'));
+        list.appendChild(head);
+        rows.forEach((x, i) => {
+          const li = document.createElement('li');
+          if (playerName && sameName(x.name, playerName)) li.className = 'me';
+          li.append(span('rk', ['🥇', '🥈', '🥉'][i] || i + 1), span('nm', x.name),
+            span('sc on', x.points), span('sc', `${x.firsts}/${x.plays}`, `Về nhất ${x.firsts} trong ${x.plays} ván`));
           list.appendChild(li);
         });
         return;
@@ -973,7 +1010,7 @@
   const INVITE_TTL = 20, SOLO_COUNTDOWN = 3;
   const myKey = Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
   const sb = lb.on && window.supabase ? window.supabase.createClient(SB_URL, SB_KEY) : null;
-  let lobby = null, online = [], outInvite = null, inInvite = null, solo = null;
+  let lobby = null, online = [], outInvite = null, inInvite = null, solo = null, room = null;
 
   function toast(text) {
     const t = $('toast'); t.textContent = text; t.classList.add('on');
@@ -991,9 +1028,14 @@
     };
   }
 
-  const lobbyState = () => ({ name: playerName, busy: !!solo });
+  // A group room is advertised on its host's lobby presence until the match starts
+  const lobbyState = () => ({
+    name: playerName, busy: !!solo || !!room,
+    room: room?.host && !room.cd ? { id: room.id, size: room.size, n: Math.max(1, room.members.length) } : null
+  });
   const lobbySend = (event, payload) => lobby?.send({ type: 'broadcast', event, payload });
   const soloSend = (event, payload) => solo?.ch?.send({ type: 'broadcast', event, payload });
+  const roomSend = (event, payload) => room?.ch?.send({ type: 'broadcast', event, payload });
 
   function joinLobby() {
     if (!sb || !playerName) return;
@@ -1004,6 +1046,15 @@
         .filter(([k, metas]) => k !== myKey && metas.length && metas[metas.length - 1].name)
         .map(([key, metas]) => ({ key, ...metas[metas.length - 1] }));
       $('onlineCount').textContent = online.length || '';
+      // Joined a room whose advert vanished (host left / match started without us): give the 'go' a moment, then leave
+      const r = room;
+      if (r && !r.host && !r.cd && online.find(p => p.key === r.hostKey)?.room?.id !== r.id && !r.goneT)
+        r.goneT = setTimeout(() => {
+          r.goneT = null;
+          if (room === r && !r.cd && online.find(p => p.key === r.hostKey)?.room?.id !== r.id) {
+            toast('Phòng đã đóng hoặc đã bắt đầu'); leaveRoom(r);
+          }
+        }, 3000);
       renderOnline();
     });
     lobby.on('broadcast', { event: 'invite' }, ({ payload: p }) => { if (p.to === myKey) gotInvite(p); });
@@ -1015,8 +1066,8 @@
   function soloStatus(text, big) {
     $('soloStatus').textContent = text;
     $('soloStatus').classList.toggle('big', !!big);
-    $('onlineList').hidden = !!solo;
-    $('hcBox').hidden = !!solo;
+    $('onlineList').hidden = !!solo || !!room?.cd;
+    $('hcBox').hidden = $('groupBox').hidden = !!solo || !!room;
   }
   // Points the inviter gives their opponent (e.g. 15 → the invitee starts the match at 15)
   const clampHc = v => Math.max(0, Math.min(999, Math.floor(+v) || 0));
@@ -1031,8 +1082,19 @@
     const add = (...els) => { const li = document.createElement('li'); li.append(...els); list.appendChild(li); return li; };
     const span = (c, t) => Object.assign(document.createElement('span'), { className: c, textContent: t });
     if (!sb) return void (add(span('', 'Chế độ solo cần mạng — không tải được máy chủ.')).className = 'msg');
+    if (room) return renderRoom(add, span);
     if (!online.length) return void (add(span('', 'Chưa có ai khác online. Gửi link game cho bạn bè để solo nhé!')).className = 'msg');
+    // Open group rooms first
     online.forEach(p => {
+      if (!p.room) return;
+      const b = document.createElement('button'), full = p.room.n >= p.room.size;
+      b.textContent = full ? 'Đã đủ' : 'Vào phòng';
+      b.disabled = full || !!(outInvite || solo) || sameName(p.name, playerName);
+      b.onclick = () => joinRoom({ id: p.room.id, size: clampGroup(p.room.size), hostKey: p.key, hostName: p.name }, false);
+      add(span('nm', '👥 Phòng của ' + p.name), span('st', `${p.room.n}/${p.room.size} người`), b);
+    });
+    online.forEach(p => {
+      if (p.room) return;
       if (p.busy) return add(span('nm', p.name), span('st', 'đang solo'));
       if (sameName(p.name, playerName)) return add(span('nm', p.name), span('st', 'trùng tên bạn'));
       const b = document.createElement('button');
@@ -1044,15 +1106,16 @@
   }
 
   function openSolo() {
+    if (room?.started) return toast('Đang chờ mọi người trong phòng chơi xong…');
     joinLobby();
     $('startOv').classList.add('hidden'); $('endOv').classList.add('hidden');
     $('soloOv').classList.remove('hidden');
-    if (!solo) soloStatus('');
+    if (!solo && !room) soloStatus('');
     renderOnline();
   }
 
   function sendInvite(p) {
-    if (outInvite || solo) return;
+    if (outInvite || solo || room) return;
     const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
     const hc = soloHc();
     outInvite = { id, to: p.key, name: p.name, hc };
@@ -1075,7 +1138,7 @@
   }
 
   function gotInvite(p) {
-    if (solo || inInvite) return lobbySend('reply', { id: p.id, to: p.from, from: myKey, ok: false, busy: true });
+    if (solo || inInvite || room) return lobbySend('reply', { id: p.id, to: p.from, from: myKey, ok: false, busy: true });
     p.hc = clampHc(p.hc);
     inInvite = p;
     $('inviteFrom').textContent = p.name;
@@ -1204,10 +1267,228 @@
     soloStatus('');
   }
 
+  // ---------- Solo nhóm (group room, 3–10 players) ----------
+  // The host advertises the room on the lobby; players join its channel (presence = members).
+  // When it is full (or the host starts early with ≥3) the host broadcasts the player list and
+  // everyone counts down and plays the same seeded board. Ranking points for N players:
+  // 1st = N−1, 2nd = N−2, …, last = 0 (ties share the better place; leavers get 0).
+  // Every client writes the same match row (id = room id, duplicates ignored); the SQL
+  // leaderboard recomputes points from the scores.
+  const MIN_GROUP = 3, MAX_GROUP = 10;
+  const clampGroup = v => Math.max(MIN_GROUP, Math.min(MAX_GROUP, Math.floor(+v) || MIN_GROUP));
+  const groupSize = () => clampGroup($('groupSize').value);
+  $('groupSize').value = clampGroup(store.get('group-size', MIN_GROUP));
+  $('groupSize').onchange = () => { $('groupSize').value = groupSize(); store.set('group-size', groupSize()); };
+  $('groupCreate').onclick = () => {
+    if (!sb) return toast('Chế độ nhóm cần mạng');
+    if (outInvite) return toast('Bạn đang chờ trả lời lời mời 1 vs 1');
+    if (solo || room) return;
+    const id = 'g' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+    joinRoom({ id, size: groupSize(), hostKey: myKey, hostName: playerName }, true);
+  };
+
+  function joinRoom(info, host) {
+    if (solo || room || outInvite || !sb) return;
+    const r = room = {
+      id: info.id, size: info.size, hostKey: info.hostKey, hostName: info.hostName, host,
+      members: [], players: null, scores: {}, finals: {}, left: new Set(), leaveT: {},
+      cd: false, started: false, done: false
+    };
+    const ch = r.ch = sb.channel('keoso-room-' + r.id, { config: { presence: { key: myKey }, broadcast: { self: false } } });
+    ch.on('presence', { event: 'sync' }, () => roomSync(r));
+    ch.on('broadcast', { event: 'go' }, ({ payload }) => {
+      if (room === r && !r.cd && Array.isArray(payload.players)) roomGo(r, payload.players);
+    });
+    ch.on('broadcast', { event: 'score' }, ({ payload: p }) => {
+      if (room !== r || r.finals[p.k] != null) return;
+      r.scores[p.k] = p.s; renderLive();
+    });
+    ch.on('broadcast', { event: 'final' }, ({ payload: p }) => {
+      if (room !== r) return;
+      r.scores[p.k] = r.finals[p.k] = p.s; r.left.delete(p.k);
+      const who = r.players?.find(x => x.key === p.k);
+      if (running && who) toast(`${who.name} đã xong: ${p.s} điểm`);
+      renderLive(); settleRoom(r);
+    });
+    ch.on('broadcast', { event: 'close' }, () => {
+      if (room === r && !r.cd) { toast('Chủ phòng đã huỷ phòng'); leaveRoom(r); }
+    });
+    ch.subscribe(st => { if (st === 'SUBSCRIBED') ch.track({ name: playerName, at: Date.now() }); });
+    if (!host) r.wait = setTimeout(() => {
+      if (room === r && !r.seenHost) { toast('Không vào được phòng'); leaveRoom(r); }
+    }, 10000);
+    lobby?.track(lobbyState());
+    soloStatus('Đang vào phòng…');
+    renderOnline();
+  }
+
+  function roomSync(r) {
+    if (room !== r) return;
+    r.members = Object.entries(r.ch.presenceState())
+      .filter(([, m]) => m.length && m[m.length - 1].name)
+      .map(([key, m]) => ({ key, name: m[m.length - 1].name, at: +m[m.length - 1].at || 0 }))
+      .sort((a, b) => (b.key === r.hostKey) - (a.key === r.hostKey) || a.at - b.at);
+    const here = k => r.members.some(m => m.key === k);
+    if (!r.cd) {
+      if (r.host) {
+        lobby?.track(lobbyState());
+        if (r.members.length >= r.size) return hostGo(r);
+      } else {
+        if (here(r.hostKey)) { r.seenHost = true; clearTimeout(r.wait); }
+        else if (r.seenHost) { toast('Chủ phòng đã rời, phòng bị huỷ'); return leaveRoom(r); }
+        // Same name as someone who got in earlier → this client steps out
+        const me = r.members.find(m => m.key === myKey);
+        if (me && r.members.some(m => m.key !== myKey && sameName(m.name, playerName) && (m.key === r.hostKey || m.at < me.at))) {
+          toast('Trong phòng đã có người trùng tên bạn'); return leaveRoom(r);
+        }
+      }
+      return renderOnline();
+    }
+    // In a match: a player missing from presence without a final score gets 5s to reconnect, then counts as left
+    r.players?.forEach(p => {
+      if (p.key === myKey || r.finals[p.key] != null || r.left.has(p.key)) return;
+      if (here(p.key)) { clearTimeout(r.leaveT[p.key]); delete r.leaveT[p.key]; }
+      else if (!r.leaveT[p.key]) r.leaveT[p.key] = setTimeout(() => {
+        delete r.leaveT[p.key];
+        if (room !== r || r.finals[p.key] != null || here(p.key)) return;
+        r.left.add(p.key);
+        toast(`${p.name} đã rời trận`);
+        renderLive(); settleRoom(r);
+      }, 5000);
+    });
+  }
+
+  function hostGo(r) {
+    if (room !== r || !r.host || r.cd) return;
+    const players = r.members.slice(0, r.size).map(({ key, name }) => ({ key, name }));
+    if (players.length < MIN_GROUP) return;
+    roomSend('go', { players });
+    roomGo(r, players);
+  }
+
+  function roomGo(r, players) {
+    clearTimeout(r.wait); clearTimeout(r.goneT);
+    if (!players.some(p => p.key === myKey)) { toast('Phòng đã đủ người'); return leaveRoom(r); }
+    if (running) { running = false; clearInterval(timer); endDrag(false); clearHint(); }
+    r.cd = true;
+    r.players = players.slice(0, MAX_GROUP).map(p => ({ key: String(p.key), name: String(p.name).slice(0, 20) }));
+    r.players.forEach(p => { r.scores[p.key] = 0; });
+    lobby?.track(lobbyState());
+    ['startOv', 'endOv', 'lbOv', 'customOv'].forEach(o => $(o).classList.add('hidden'));
+    $('soloOv').classList.remove('hidden');
+    let n = SOLO_COUNTDOWN;
+    const step = () => {
+      if (room !== r) return;
+      if (n > 0) { soloStatus(n--, true); sfx.tick(); r.cdT = setTimeout(step, 1000); return; }
+      r.started = true;
+      $('soloOv').classList.add('hidden'); soloStatus('');
+      start('group', r.id);
+      roomSync(r); // start reconnect timers for anyone already gone
+    };
+    step();
+  }
+
+  // Room view inside the solo panel (members + start/leave buttons)
+  function renderRoom(add, span) {
+    const r = room;
+    if (r.cd) return;
+    const n = r.members.length || 1;
+    soloStatus(`👥 ${r.host ? 'Phòng của bạn' : 'Phòng của ' + r.hostName} · ${n}/${r.size} người — đang chờ đủ người…`);
+    r.members.forEach(m => add(span('nm', m.name),
+      span('st', m.key === r.hostKey ? 'chủ phòng' : m.key === myKey ? 'bạn' : '')));
+    const li = add(); li.className = 'msg';
+    if (r.host && n >= MIN_GROUP && n < r.size) {
+      const go = Object.assign(document.createElement('button'), { className: 'primary', textContent: `▶ Bắt đầu với ${n} người` });
+      go.onclick = () => hostGo(r);
+      li.append(go, ' ');
+    }
+    const out = Object.assign(document.createElement('button'), { textContent: r.host ? '✕ Huỷ phòng' : '✕ Rời phòng' });
+    out.onclick = () => leaveRoom(r);
+    li.append(out);
+  }
+
+  // Live scores strip under the time bar + "Hạng x/N" in the header
+  function renderLive() {
+    const el = $('live'), h = el.offsetHeight, r = room;
+    const on = mode === 'group' && !!r?.players;
+    el.classList.toggle('hidden', !on);
+    if (on) {
+      const list = r.players.map(p => ({ ...p, s: p.key === myKey ? score : r.scores[p.key] || 0, out: r.left.has(p.key) }))
+        .sort((a, b) => a.out - b.out || b.s - a.s);
+      $('oppName').textContent = 'Hạng';
+      $('oppScore').textContent = `${1 + list.filter(x => !x.out && x.s > score).length}/${list.length}`;
+      el.replaceChildren(...list.map(x => Object.assign(document.createElement('span'), {
+        className: (x.key === myKey ? 'me' : '') + (x.out ? ' out' : ''), textContent: `${x.name} ${x.s}`
+      })));
+    }
+    if (el.offsetHeight !== h) layout();
+  }
+
+  function groupFinished(reason) {
+    const r = room;
+    $('endReason').textContent = { time: '⏰ Hết giờ!', stuck: '🤔 Hết nước đi!', perfect: '🏆 Dọn sạch bàn!' }[reason];
+    $('endScore').textContent = score;
+    $('endInfo').textContent = '';
+    sfx.end();
+    setTimeout(() => $('endOv').classList.remove('hidden'), 400);
+    if (!r?.players) return void ($('endRank').textContent = '');
+    r.scores[myKey] = r.finals[myKey] = score;
+    roomSend('final', { k: myKey, s: score });
+    renderLive();
+    // Anyone still playing well after their clock should have run out is taken at their last score
+    r.finalT = setTimeout(() => {
+      if (room !== r || r.done) return;
+      r.players.forEach(p => { if (r.finals[p.key] == null && !r.left.has(p.key)) r.finals[p.key] = r.scores[p.key] || 0; });
+      settleRoom(r);
+    }, (Math.max(0, timeLeft) + 15) * 1000);
+    settleRoom(r);
+  }
+
+  async function settleRoom(r) {
+    if (room !== r || r.done || !r.players || r.finals[myKey] == null) return;
+    const pending = r.players.filter(p => r.finals[p.key] == null && !r.left.has(p.key));
+    if (pending.length) return void ($('endRank').textContent = `Đang chờ ${pending.map(p => p.name).join(', ')} chơi xong…`);
+    r.done = true;
+    const n = r.players.length;
+    const res = r.players.map(p => ({ key: p.key, name: p.name, score: r.finals[p.key] ?? r.scores[p.key] ?? 0, left: r.finals[p.key] == null }));
+    res.forEach(x => { x.pts = x.left ? 0 : n - 1 - res.filter(y => !y.left && y.score > x.score).length; });
+    res.sort((a, b) => a.left - b.left || b.score - a.score);
+    const me = res.find(x => x.key === myKey), place = n - me.pts;
+    const medal = i => ['🥇', '🥈', '🥉'][i - 1] || `#${i}`;
+    $('endReason').textContent = place === 1 ? '🏆 Bạn về nhất!' : `${medal(place)} Bạn về hạng ${place}/${n}`;
+    $('endInfo').replaceChildren(...res.map(x => Object.assign(document.createElement('span'), {
+      className: 'grank' + (x === me ? ' me' : ''),
+      textContent: `${x.left ? '🏳️' : medal(n - x.pts)} ${x.name} — ${x.score}${x.left ? ' (bỏ trận)' : ''} · +${x.pts}`
+    })));
+    $('endRank').textContent = `+${me.pts} điểm solo nhóm`;
+    try {
+      await lb.req('group_matches?on_conflict=id', {
+        method: 'POST', headers: { Prefer: 'resolution=ignore-duplicates,return=minimal' },
+        body: JSON.stringify({ id: r.id, players: res.map(x => ({ name: x.name, score: x.score, left: x.left })) })
+      });
+    } catch (e) {
+      $('endRank').textContent += /HTTP 404/.test(e.message)
+        ? ' (⚠️ chưa lưu được: cần chạy lại supabase.sql)' : ' (⚠️ không lưu được kết quả)';
+    }
+    leaveRoom(r);
+  }
+
+  function leaveRoom(r = room) {
+    if (!r || room !== r) return;
+    clearTimeout(r.wait); clearTimeout(r.cdT); clearTimeout(r.finalT); clearTimeout(r.goneT);
+    Object.values(r.leaveT).forEach(clearTimeout);
+    if (r.host && !r.cd) roomSend('close', {});
+    if (r.ch) sb.removeChannel(r.ch);
+    room = null;
+    lobby?.track(lobbyState());
+    soloStatus(''); renderOnline(); renderLive();
+  }
+
   $('inviteYes').onclick = () => answerInvite(true);
   $('inviteNo').onclick = () => answerInvite(false);
   $('soloClose').onclick = () => {
     if (solo && !solo.started) endSolo(); // cancel while connecting / counting down
+    if (room && !room.started) leaveRoom();
     $('soloOv').classList.add('hidden');
     if (!running) $('startOv').classList.remove('hidden');
   };
@@ -1243,10 +1524,14 @@
       if (!confirm('Rời trận bây giờ sẽ bị xử thua (−1 điểm solo). Vẫn rời?')) return;
       running = false; clearInterval(timer); endDrag(false); endSolo();
     }
+    if (running && mode === 'group') {
+      if (!confirm('Rời trận bây giờ sẽ bị tính hạng bét (0 điểm). Vẫn rời?')) return;
+      running = false; clearInterval(timer); endDrag(false); leaveRoom();
+    }
     if (running) { running = false; clearInterval(timer); }
     $('endOv').classList.add('hidden'); $('startOv').classList.remove('hidden');
   };
-  $('againBtn').onclick = () => mode === 'solo' ? openSolo() : start();
+  $('againBtn').onclick = () => isVs(mode) ? openSolo() : start();
   $('homeBtn').onclick = () => { $('endOv').classList.add('hidden'); $('startOv').classList.remove('hidden'); };
   const nameIn = $('nameIn');
   nameIn.value = playerName;

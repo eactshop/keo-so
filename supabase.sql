@@ -94,3 +94,62 @@ language sql stable security invoker as $$
   limit least(greatest(p_limit, 1), 200);
 $$;
 grant execute on function public.solo_leaderboard(timestamptz, int) to anon, authenticated;
+
+-- ---------- Solo nhóm (3–10 người) ----------
+-- Mỗi trận một dòng; players = [{ "name": "...", "score": 23, "left": false }, ...].
+-- Điểm tính lại ở đây từ score: N người → nhất N−1, nhì N−2, …, bét 0.
+-- Bằng điểm thì cùng hạng (hạng cao hơn); người bỏ trận (left = true) được 0.
+create or replace function public.group_players_ok(p jsonb) returns boolean
+language sql immutable as $$
+  select case when jsonb_typeof(p) <> 'array' then false else
+    jsonb_array_length(p) between 3 and 10
+    and not exists (
+      select 1 from jsonb_array_elements(p) x
+      where jsonb_typeof(x) <> 'object'
+         or jsonb_typeof(x->'name') is distinct from 'string'
+         or char_length(btrim(x->>'name')) not between 1 and 20
+         or jsonb_typeof(x->'score') is distinct from 'number'
+         or case when (x->>'score') ~ '^\d{1,3}$' then (x->>'score')::int > 170 else true end
+         or (x ? 'left' and jsonb_typeof(x->'left') <> 'boolean'))
+    and (select count(distinct lower(btrim(x->>'name'))) from jsonb_array_elements(p) x) = jsonb_array_length(p)
+  end;
+$$;
+
+create table if not exists public.group_matches (
+  id text primary key check (char_length(id) between 8 and 40),
+  players jsonb not null check (public.group_players_ok(players)),
+  created_at timestamptz not null default now()
+);
+create index if not exists group_matches_created_idx on public.group_matches (created_at);
+
+alter table public.group_matches enable row level security;
+drop policy if exists "public read" on public.group_matches;
+create policy "public read" on public.group_matches for select to anon, authenticated using (true);
+drop policy if exists "public insert" on public.group_matches;
+create policy "public insert" on public.group_matches for insert to anon, authenticated with check (true);
+grant select, insert on public.group_matches to anon, authenticated;
+
+-- BXH nhóm theo khoảng thời gian (p_since = null → mọi lúc), gộp theo tên:
+-- points = tổng điểm xếp hạng, firsts = số lần về nhất, plays = số ván
+create or replace function public.group_leaderboard(p_since timestamptz default null, p_limit int default 50)
+returns table (name text, points bigint, firsts bigint, plays bigint)
+language sql stable security invoker as $$
+  with p as (
+    select m.id, m.created_at, jsonb_array_length(m.players) as n,
+           btrim(x->>'name') as name, (x->>'score')::int as score,
+           coalesce((x->>'left')::boolean, false) as gone
+    from public.group_matches m, jsonb_array_elements(m.players) x
+    where p_since is null or m.created_at >= p_since
+  ), r as (
+    select p.*, rank() over (partition by p.id, p.gone order by p.score desc) as rk from p
+  )
+  select (array_agg(r.name order by r.created_at desc))[1],
+         sum(case when r.gone then 0 else r.n - r.rk end)::bigint,
+         count(*) filter (where not r.gone and r.rk = 1),
+         count(*)
+  from r
+  group by lower(r.name)
+  order by 2 desc, 3 desc, 4 asc
+  limit least(greatest(p_limit, 1), 200);
+$$;
+grant execute on function public.group_leaderboard(timestamptz, int) to anon, authenticated;

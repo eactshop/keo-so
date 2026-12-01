@@ -153,3 +153,64 @@ language sql stable security invoker as $$
   limit least(greatest(p_limit, 1), 200);
 $$;
 grant execute on function public.group_leaderboard(timestamptz, int) to anon, authenticated;
+
+-- ---------- 2 vs 2 ----------
+-- Mỗi trận một dòng; players = [{ "name": "...", "team": 1, "score": 23, "left": false }, ...] (2 người mỗi đội).
+-- Điểm đội = tổng điểm 2 người. Đội thắng +1 mỗi người, thua −1, hoà 0; người bỏ trận (left) luôn −1.
+create or replace function public.team_players_ok(p jsonb) returns boolean
+language sql immutable as $$
+  select case when jsonb_typeof(p) <> 'array' then false else
+    jsonb_array_length(p) = 4
+    and not exists (
+      select 1 from jsonb_array_elements(p) x
+      where jsonb_typeof(x) <> 'object'
+         or jsonb_typeof(x->'name') is distinct from 'string'
+         or char_length(btrim(x->>'name')) not between 1 and 20
+         or jsonb_typeof(x->'score') is distinct from 'number'
+         or case when (x->>'score') ~ '^\d{1,3}$' then (x->>'score')::int > 170 else true end
+         or ((x->>'team') is distinct from '1' and (x->>'team') is distinct from '2')
+         or (x ? 'left' and jsonb_typeof(x->'left') <> 'boolean'))
+    and (select count(*) from jsonb_array_elements(p) x where x->>'team' = '1') = 2
+    and (select count(distinct lower(btrim(x->>'name'))) from jsonb_array_elements(p) x) = 4
+  end;
+$$;
+
+create table if not exists public.team_matches (
+  id text primary key check (char_length(id) between 8 and 40),
+  players jsonb not null check (public.team_players_ok(players)),
+  created_at timestamptz not null default now()
+);
+create index if not exists team_matches_created_idx on public.team_matches (created_at);
+
+alter table public.team_matches enable row level security;
+drop policy if exists "public read" on public.team_matches;
+create policy "public read" on public.team_matches for select to anon, authenticated using (true);
+drop policy if exists "public insert" on public.team_matches;
+create policy "public insert" on public.team_matches for insert to anon, authenticated with check (true);
+grant select, insert on public.team_matches to anon, authenticated;
+
+-- BXH 2vs2 theo khoảng thời gian (p_since = null → mọi lúc), gộp theo tên
+create or replace function public.team_leaderboard(p_since timestamptz default null, p_limit int default 50)
+returns table (name text, points bigint, wins bigint, losses bigint, draws bigint)
+language sql stable security invoker as $$
+  with p as (
+    select m.id, m.created_at, btrim(x->>'name') as name, (x->>'team')::int as team,
+           (x->>'score')::int as score, coalesce((x->>'left')::boolean, false) as gone
+    from public.team_matches m, jsonb_array_elements(m.players) x
+    where p_since is null or m.created_at >= p_since
+  ), t as (
+    select id, sum(score) filter (where team = 1) as t1, sum(score) filter (where team = 2) as t2
+    from p group by id
+  ), r as (
+    select p.name, p.created_at,
+           case when p.gone then -1 else sign(case when p.team = 1 then t.t1 - t.t2 else t.t2 - t.t1 end)::int end as d
+    from p join t using (id)
+  )
+  select (array_agg(r.name order by r.created_at desc))[1], sum(r.d)::bigint,
+         count(*) filter (where r.d = 1), count(*) filter (where r.d = -1), count(*) filter (where r.d = 0)
+  from r
+  group by lower(r.name)
+  order by 2 desc, 3 desc, count(*) asc
+  limit least(greatest(p_limit, 1), 200);
+$$;
+grant execute on function public.team_leaderboard(timestamptz, int) to anon, authenticated;

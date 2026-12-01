@@ -228,6 +228,10 @@
     font-size: 14px; box-shadow: var(--shadow); max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
   .live span.me { border-color: var(--good); }
+  .live span.t1, .lb li.t1 { box-shadow: inset 4px 0 0 #3d8bff; }
+  .live span.t2, .lb li.t2 { box-shadow: inset 4px 0 0 #ff4d4d; }
+  .live span.t1.me, .live span.t2.me { border-color: var(--good); }
+  .lb li.thead { background: none; color: var(--muted); font-size: 14px; padding-top: 10px; }
   .live span.out { opacity: .5; text-decoration: line-through; }
   .grank { display: block; color: var(--ink); font-weight: 700; }
   .grank.me { color: var(--good); }
@@ -403,6 +407,7 @@
       <button data-lb="zen">🌿 Thư giãn</button>
       <button data-lb="solo">⚔️ Solo</button>
       <button data-lb="group">👥 Nhóm</button>
+      <button data-lb="team">🤝 2vs2</button>
     </div>
     <div class="tabs sub">
       <button data-period="day">Hôm nay</button>
@@ -420,10 +425,13 @@
     <h2>⚔️ Solo</h2>
     <p>Mọi người chơi <b>cùng một bàn</b> trong 2 phút, ai nhiều điểm hơn xếp trên.<br>
       <b>1 vs 1</b>: mời một người online — <b>thắng +1</b>, <b>thua −1</b>.<br>
-      <b>Nhóm</b>: tạo phòng N người — <b>nhất +(N−1)</b>, nhì +(N−2)… <b>bét 0</b>.</p>
+      <b>Nhóm</b>: tạo phòng N người — <b>nhất +(N−1)</b>, nhì +(N−2)… <b>bét 0</b>.<br>
+      <b>2 vs 2</b>: điểm đội = tổng điểm 2 người — đội <b>thắng +1</b> mỗi người, <b>thua −1</b>.</p>
     <div class="hcbox" id="groupBox">👥 Solo nhóm
       <input type="number" id="groupSize" min="3" max="10" step="1" inputmode="numeric" value="3"> người
       <button class="primary" id="groupCreate">Tạo phòng</button></div>
+    <div class="hcbox" id="teamBox">🤝 Đánh đội 2 vs 2
+      <button class="primary" id="teamCreate">Tạo phòng 2vs2</button></div>
     <div class="hcbox" id="codeBox">🔑 Có mã phòng?
       <input id="roomCode" maxlength="4" inputmode="numeric" placeholder="1234" autocomplete="off" enterkeyhint="go">
       <button id="roomJoin">Vào phòng</button></div>
@@ -456,7 +464,8 @@
   const HINT_COST = 10, SHUFFLE_COST = 10;
   // Per-mode time (seconds; zen has none) and landscape board size — portrait screens get it transposed
   const timeFor = m => m === 'full' ? 180 : 120;
-  const isVs = m => m === 'solo' || m === 'group'; // multiplayer: 1v1 or group room
+  const isRoom = m => m === 'group' || m === 'team'; // room-based: group (3–10) or 2vs2
+  const isVs = m => m === 'solo' || isRoom(m); // any multiplayer mode
   const sizeFor = m => m === 'full' ? [14, 24] : [10, 17];
   const $ = id => document.getElementById(id);
   // Shared leaderboard (Supabase). Paste the project URL and anon/publishable key here — see supabase.sql
@@ -726,7 +735,7 @@
     score += cells.length;
     $('score').textContent = score;
     if (mode === 'solo') soloSend('score', { s: score });
-    if (mode === 'group') { roomSend('score', { k: myKey, s: score }); renderLive(); }
+    if (isRoom(mode)) { roomSend('score', { k: myKey, s: score }); renderLive(); }
     sfx.clear(cells.length);
     const p = document.createElement('div');
     p.className = 'popup'; p.textContent = '+' + cells.length;
@@ -861,7 +870,7 @@
     if (!running) return;
     running = false; clearInterval(timer); endDrag(false); clearHint();
     if (mode === 'solo') return soloFinished(reason);
-    if (mode === 'group') return groupFinished(reason);
+    if (isRoom(mode)) return roomFinished(reason);
     const key = 'best-' + mode, prev = store.get(key, 0), total = rows * cols;
     const isBest = score > prev;
     if (isBest) store.set(key, score);
@@ -894,6 +903,10 @@
     }),
     // Rows of { name, points, wins, losses, draws } — see solo_leaderboard in supabase.sql
     solo: (n = 50, period = 'all') => lb.req('rpc/solo_leaderboard', {
+      method: 'POST', body: JSON.stringify({ p_since: periodStart(period)?.toISOString() ?? null, p_limit: n })
+    }),
+    // Rows of { name, points, wins, losses, draws } — see team_leaderboard in supabase.sql
+    team: (n = 50, period = 'all') => lb.req('rpc/team_leaderboard', {
       method: 'POST', body: JSON.stringify({ p_since: periodStart(period)?.toISOString() ?? null, p_limit: n })
     }),
     // Rows of { name, points, firsts, plays } — see group_leaderboard in supabase.sql
@@ -944,12 +957,12 @@
     lbMsg('Đang tải…');
     const id = ++lbReq;
     try {
-      const isSolo = lbMode === 'solo', isGroup = lbMode === 'group';
-      const rows = isSolo ? await lb.solo(50, lbPeriod) : isGroup ? await lb.group(50, lbPeriod)
-        : await lb.top(lbMode, 50, lbPeriod, lbSort);
+      const isTeam = lbMode === 'team', isSolo = lbMode === 'solo' || isTeam, isGroup = lbMode === 'group';
+      const rows = isTeam ? await lb.team(50, lbPeriod) : isSolo ? await lb.solo(50, lbPeriod)
+        : isGroup ? await lb.group(50, lbPeriod) : await lb.top(lbMode, 50, lbPeriod, lbSort);
       if (id !== lbReq) return;
       if (!rows.length) return lbMsg(
-        (isSolo ? 'Chưa có trận solo nào' : isGroup ? 'Chưa có trận nhóm nào' : 'Chưa có ai chơi') +
+        (isTeam ? 'Chưa có trận 2vs2 nào' : isSolo ? 'Chưa có trận solo nào' : isGroup ? 'Chưa có trận nhóm nào' : 'Chưa có ai chơi') +
         (lbPeriod === 'all' ? '' : ' ' + { day: 'hôm nay', week: 'tuần này', month: 'tháng này' }[lbPeriod]) +
         ' — hãy là người đầu tiên!');
       const list = $('lbList'); list.innerHTML = '';
@@ -957,7 +970,7 @@
       const head = document.createElement('li'); head.className = 'head';
       head.append(span('rk', '#'), span('nm', 'Tên'));
       if (isSolo) {
-        head.append(span('sc on', 'Điểm', 'Thắng +1, thua −1'), span('sc', 'Thắng–Thua'));
+        head.append(span('sc on', 'Điểm', isTeam ? 'Đội thắng +1 mỗi người, thua −1' : 'Thắng +1, thua −1'), span('sc', 'Thắng–Thua'));
         list.appendChild(head);
         rows.forEach((x, i) => {
           const li = document.createElement('li');
@@ -1036,7 +1049,7 @@
   // A group room is advertised on its host's lobby presence until the match starts
   const lobbyState = () => ({
     name: playerName, busy: !!solo || !!room,
-    room: room?.host && !room.cd ? { id: room.id, code: room.code, size: room.size, n: Math.max(1, room.members.length) } : null
+    room: room?.host && !room.cd ? { id: room.id, code: room.code, kind: room.kind, size: room.size, n: Math.max(1, room.members.length) } : null
   });
   const lobbySend = (event, payload) => lobby?.send({ type: 'broadcast', event, payload });
   const soloSend = (event, payload) => solo?.ch?.send({ type: 'broadcast', event, payload });
@@ -1098,7 +1111,7 @@
     $('soloStatus').textContent = text;
     $('soloStatus').classList.toggle('big', !!big);
     $('onlineList').hidden = !!solo || !!room?.cd;
-    $('hcBox').hidden = $('groupBox').hidden = $('codeBox').hidden = !!solo || !!room;
+    $('hcBox').hidden = $('groupBox').hidden = $('teamBox').hidden = $('codeBox').hidden = !!solo || !!room;
   }
   // Points the inviter gives their opponent (e.g. 15 → the invitee starts the match at 15)
   const clampHc = v => Math.max(0, Math.min(999, Math.floor(+v) || 0));
@@ -1122,7 +1135,7 @@
       b.textContent = full ? 'Đã đủ' : 'Vào phòng';
       b.disabled = full || !!(outInvite || solo) || sameName(p.name, playerName);
       b.onclick = () => joinRoomOf(p);
-      add(span('nm', '👥 Phòng của ' + p.name), span('st', (p.room.code ? `mã ${p.room.code} · ` : '') + `${p.room.n}/${p.room.size} người`), b);
+      add(span('nm', (p.room.kind === 'team' ? '🤝 2vs2 · Phòng của ' : '👥 Phòng của ') + p.name), span('st', (p.room.code ? `mã ${p.room.code} · ` : '') + `${p.room.n}/${p.room.size} người`), b);
     });
     online.forEach(p => {
       if (p.room) return;
@@ -1298,31 +1311,41 @@
     soloStatus('');
   }
 
-  // ---------- Solo nhóm (group room, 3–10 players) ----------
+  // ---------- Rooms: Solo nhóm (3–10 players) and 2vs2 ----------
   // The host advertises the room on the lobby; players join its channel (presence = members).
-  // When it is full (or the host starts early with ≥3) the host broadcasts the player list and
-  // everyone counts down and plays the same seeded board. Ranking points for N players:
-  // 1st = N−1, 2nd = N−2, …, last = 0 (ties share the better place; leavers get 0).
+  // The host broadcasts the player list ('go') and everyone counts down and plays the same seeded board.
+  //  · group: starts when full (or the host starts early with ≥3). N players: 1st = N−1, 2nd = N−2, …, last = 0
+  //    (ties share the better place; leavers get 0).
+  //  · team (2vs2): 4 players, each picks a team in the room; the host starts. Team score = sum of its two
+  //    players; winning team +1 each, losing team −1, draw 0; a player who leaves mid-match gets −1.
   // Every client writes the same match row (id = room id, duplicates ignored); the SQL
-  // leaderboard recomputes points from the scores.
-  const MIN_GROUP = 3, MAX_GROUP = 10;
+  // leaderboards recompute points from the scores.
+  const MIN_GROUP = 3, MAX_GROUP = 10, TEAM_SIZE = 2;
   const clampGroup = v => Math.max(MIN_GROUP, Math.min(MAX_GROUP, Math.floor(+v) || MIN_GROUP));
   const groupSize = () => clampGroup($('groupSize').value);
   $('groupSize').value = clampGroup(store.get('group-size', MIN_GROUP));
   $('groupSize').onchange = () => { $('groupSize').value = groupSize(); store.set('group-size', groupSize()); };
-  $('groupCreate').onclick = () => {
-    if (!sb) return toast('Chế độ nhóm cần mạng');
+  const TEAM_ICON = { 1: '🔵', 2: '🔴' };
+
+  function createRoom(kind) {
+    if (!sb) return toast('Chế độ này cần mạng');
     if (outInvite) return toast('Bạn đang chờ trả lời lời mời 1 vs 1');
     if (solo || room) return;
-    const id = 'g' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+    const id = (kind === 'team' ? 't' : 'g') + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
     // Short 4-digit code to share; avoid codes of rooms currently open
     const used = new Set(online.map(p => p.room?.code).filter(Boolean));
     let code;
     do code = String(1000 + Math.floor(Math.random() * 9000)); while (used.has(code));
-    joinRoom({ id, code, size: groupSize(), hostKey: myKey, hostName: playerName }, true);
-  };
+    joinRoom({ id, code, kind, size: kind === 'team' ? TEAM_SIZE * 2 : groupSize(), hostKey: myKey, hostName: playerName }, true);
+  }
+  $('groupCreate').onclick = () => createRoom('group');
+  $('teamCreate').onclick = () => createRoom('team');
 
-  const joinRoomOf = p => joinRoom({ id: p.room.id, code: p.room.code, size: clampGroup(p.room.size), hostKey: p.key, hostName: p.name }, false);
+  const joinRoomOf = p => {
+    const team = p.room.kind === 'team';
+    joinRoom({ id: p.room.id, code: p.room.code, kind: team ? 'team' : 'group', size: team ? TEAM_SIZE * 2 : clampGroup(p.room.size),
+      hostKey: p.key, hostName: p.name }, false);
+  };
 
   // Join by typed room code: look the code up among rooms advertised on the lobby
   // The online list can lag a few seconds behind a freshly created room, so keep looking briefly
@@ -1331,7 +1354,7 @@
     clearTimeout(codeSearch);
     const code = $('roomCode').value.replace(/\D/g, '');
     $('roomCode').value = code;
-    if (!sb) return toast('Chế độ nhóm cần mạng');
+    if (!sb) return toast('Chế độ này cần mạng');
     if (code.length !== 4) return toast('Mã phòng gồm 4 chữ số');
     if (outInvite) return toast('Bạn đang chờ trả lời lời mời 1 vs 1');
     if (solo || room) return;
@@ -1355,9 +1378,10 @@
   function joinRoom(info, host) {
     if (solo || room || outInvite || !sb) return;
     const r = room = {
-      id: info.id, code: info.code || '', size: info.size, hostKey: info.hostKey, hostName: info.hostName, host,
+      id: info.id, code: info.code || '', kind: info.kind || 'group', size: info.size,
+      hostKey: info.hostKey, hostName: info.hostName, host,
       members: [], players: null, scores: {}, finals: {}, left: new Set(), leaveT: {},
-      cd: false, started: false, done: false
+      myTeam: 0, at: Date.now(), cd: false, started: false, done: false
     };
     const ch = r.ch = sb.channel('keoso-room-' + r.id, { config: { presence: { key: myKey }, broadcast: { self: false } } });
     ch.on('presence', { event: 'sync' }, () => roomSync(r));
@@ -1378,7 +1402,7 @@
     ch.on('broadcast', { event: 'close' }, () => {
       if (room === r && !r.cd) { toast('Chủ phòng đã huỷ phòng'); leaveRoom(r); }
     });
-    ch.subscribe(st => { if (st === 'SUBSCRIBED') ch.track({ name: playerName, at: Date.now() }); });
+    ch.subscribe(st => { if (st === 'SUBSCRIBED') roomTrack(r); });
     if (!host) r.wait = setTimeout(() => {
       if (room === r && !r.seenHost) { toast('Không vào được phòng'); leaveRoom(r); }
     }, 10000);
@@ -1387,17 +1411,40 @@
     renderOnline();
   }
 
+  const roomTrack = r => r.ch.track({ name: playerName, at: r.at, team: r.myTeam });
+
+  // 2vs2 team split: explicit picks first (max 2 per team, earliest first), the rest fill the smaller team.
+  // Every client computes the same split from the same presence state.
+  function assignTeams(members) {
+    const cnt = { 1: 0, 2: 0 }, out = new Map();
+    members.forEach(m => { if ((m.team === 1 || m.team === 2) && cnt[m.team] < TEAM_SIZE) { out.set(m.key, m.team); cnt[m.team]++; } });
+    members.forEach(m => { if (!out.has(m.key)) { const t = cnt[1] <= cnt[2] ? 1 : 2; out.set(m.key, t); cnt[t]++; } });
+    return out;
+  }
+
+  // A team is closed to a switch only when two other players picked it themselves (auto-placed players make way)
+  const teamLocked = (r, t) => r.members.slice(0, r.size).filter(m => m.key !== myKey && m.team === t).length >= TEAM_SIZE;
+
+  function switchTeam(r) {
+    if (room !== r || r.cd || Date.now() - (r.switchAt || 0) < 2000) return toast('Chờ một chút rồi đổi đội');
+    const mine = assignTeams(r.members.slice(0, r.size)).get(myKey) || 1, other = 3 - mine;
+    if (teamLocked(r, other)) return toast(`Đội ${other} đã có đủ 2 người chọn`);
+    r.myTeam = other; r.switchAt = Date.now();
+    roomTrack(r);
+  }
+
   function roomSync(r) {
     if (room !== r) return;
     r.members = Object.entries(r.ch.presenceState())
       .filter(([, m]) => m.length && m[m.length - 1].name)
-      .map(([key, m]) => ({ key, name: m[m.length - 1].name, at: +m[m.length - 1].at || 0 }))
+      .map(([key, m]) => ({ key, name: m[m.length - 1].name, at: +m[m.length - 1].at || 0, team: +m[m.length - 1].team || 0 }))
       .sort((a, b) => (b.key === r.hostKey) - (a.key === r.hostKey) || a.at - b.at);
     const here = k => r.members.some(m => m.key === k);
     if (!r.cd) {
       if (r.host) {
         updateLobby();
-        if (r.members.length >= r.size) return hostGo(r);
+        // Group rooms start by themselves when full; 2vs2 waits for the host so people can pick teams
+        if (r.kind === 'group' && r.members.length >= r.size) return hostGo(r);
       } else {
         if (here(r.hostKey)) { r.seenHost = true; clearTimeout(r.wait); }
         else if (r.seenHost) { toast('Chủ phòng đã rời, phòng bị huỷ'); return leaveRoom(r); }
@@ -1425,8 +1472,10 @@
 
   function hostGo(r) {
     if (room !== r || !r.host || r.cd) return;
-    const players = r.members.slice(0, r.size).map(({ key, name }) => ({ key, name }));
-    if (players.length < MIN_GROUP) return;
+    const ms = r.members.slice(0, r.size);
+    if (r.kind === 'team' ? ms.length < r.size : ms.length < MIN_GROUP) return;
+    const teams = r.kind === 'team' ? assignTeams(ms) : null;
+    const players = ms.map(({ key, name }) => teams ? { key, name, team: teams.get(key) } : { key, name });
     roomSend('go', { players });
     roomGo(r, players);
   }
@@ -1436,7 +1485,7 @@
     if (!players.some(p => p.key === myKey)) { toast('Phòng đã đủ người'); return leaveRoom(r); }
     if (running) { running = false; clearInterval(timer); endDrag(false); clearHint(); }
     r.cd = true;
-    r.players = players.slice(0, MAX_GROUP).map(p => ({ key: String(p.key), name: String(p.name).slice(0, 20) }));
+    r.players = players.slice(0, MAX_GROUP).map(p => ({ key: String(p.key), name: String(p.name).slice(0, 20), team: p.team === 2 ? 2 : 1 }));
     r.players.forEach(p => { r.scores[p.key] = 0; });
     updateLobby();
     ['startOv', 'endOv', 'lbOv', 'customOv'].forEach(o => $(o).classList.add('hidden'));
@@ -1447,29 +1496,45 @@
       if (n > 0) { soloStatus(n--, true); sfx.tick(); r.cdT = setTimeout(step, 1000); return; }
       r.started = true;
       $('soloOv').classList.add('hidden'); soloStatus('');
-      start('group', r.id);
+      start(r.kind, r.id);
       roomSync(r); // start reconnect timers for anyone already gone
     };
     step();
   }
 
-  // Room view inside the solo panel (members + start/leave buttons)
+  // Room view inside the solo panel (members + team picks + start/leave buttons)
   function renderRoom(add, span) {
     const r = room;
     if (r.cd) return;
-    const n = r.members.length || 1;
-    soloStatus(`👥 ${r.host ? 'Phòng của bạn' : 'Phòng của ' + r.hostName} · ${n}/${r.size} người — đang chờ đủ người…`);
+    const n = r.members.length || 1, team = r.kind === 'team';
+    soloStatus(`${team ? '🤝 2vs2 · ' : '👥 '}${r.host ? 'Phòng của bạn' : 'Phòng của ' + r.hostName} · ${n}/${r.size} người` +
+      (n < r.size ? ' — đang chờ đủ người…' : team ? (r.host ? ' — chia đội xong thì bấm Bắt đầu' : ' — chờ chủ phòng bắt đầu') : ''));
     if (r.code) {
       const c = $('soloStatus');
       c.append(document.createElement('br'), 'Mã phòng: ',
         Object.assign(document.createElement('b'), { className: 'code', textContent: r.code }));
       if (r.host) c.append(document.createElement('br'), Object.assign(document.createElement('small'), { textContent: 'Gửi mã này cho bạn bè để họ vào phòng' }));
     }
-    r.members.forEach(m => add(span('nm', m.name),
-      span('st', m.key === r.hostKey ? 'chủ phòng' : m.key === myKey ? 'bạn' : '')));
+    const role = m => m.key === r.hostKey ? (m.key === myKey ? 'chủ phòng (bạn)' : 'chủ phòng') : m.key === myKey ? 'bạn' : '';
+    if (team) {
+      const ms = r.members.slice(0, r.size), teams = assignTeams(ms);
+      [1, 2].forEach(t => {
+        const inT = ms.filter(m => teams.get(m.key) === t);
+        const h = add(span('nm', `${TEAM_ICON[t]} Đội ${t}`), span('st', `${inT.length}/${TEAM_SIZE}`)); h.className = 'thead';
+        inT.forEach(m => {
+          const li = add(span('nm', m.name), span('st', role(m))); li.classList.add('t' + t);
+          if (m.key === myKey) {
+            const b = Object.assign(document.createElement('button'), { textContent: '⇄ Đổi đội' });
+            b.disabled = teamLocked(r, 3 - t);
+            b.onclick = () => switchTeam(r);
+            li.append(b);
+          }
+        });
+      });
+    } else r.members.forEach(m => add(span('nm', m.name), span('st', role(m))));
     const li = add(); li.className = 'msg';
-    if (r.host && n >= MIN_GROUP && n < r.size) {
-      const go = Object.assign(document.createElement('button'), { className: 'primary', textContent: `▶ Bắt đầu với ${n} người` });
+    if (r.host && (team ? n >= r.size : n >= MIN_GROUP && n < r.size)) {
+      const go = Object.assign(document.createElement('button'), { className: 'primary', textContent: team ? '▶ Bắt đầu 2vs2' : `▶ Bắt đầu với ${n} người` });
       go.onclick = () => hostGo(r);
       li.append(go, ' ');
     }
@@ -1478,24 +1543,32 @@
     li.append(out);
   }
 
-  // Live scores strip under the time bar + "Hạng x/N" in the header
+  // Current (or final) scores of a room's players; my own score comes from the live game
+  const roomScores = r => r.players.map(p => ({ ...p, s: p.key === myKey ? score : r.scores[p.key] || 0, out: r.left.has(p.key) }));
+  const teamTotal = (list, t) => list.filter(x => x.team === t).reduce((a, x) => a + x.s, 0);
+
+  // Live scores strip under the time bar + rank ("Hạng x/N") or team score ("45–40") in the header
   function renderLive() {
     const el = $('live'), h = el.offsetHeight, r = room;
-    const on = mode === 'group' && !!r?.players;
+    const on = isRoom(mode) && !!r?.players;
     el.classList.toggle('hidden', !on);
-    if (on) {
-      const list = r.players.map(p => ({ ...p, s: p.key === myKey ? score : r.scores[p.key] || 0, out: r.left.has(p.key) }))
-        .sort((a, b) => a.out - b.out || b.s - a.s);
+    const chip = (cls, text) => Object.assign(document.createElement('span'), { className: cls, textContent: text });
+    if (on && r.kind === 'team') {
+      const list = roomScores(r), mine = r.players.find(p => p.key === myKey)?.team || 1;
+      $('oppName').textContent = 'Đội bạn – địch';
+      $('oppScore').textContent = `${teamTotal(list, mine)}–${teamTotal(list, 3 - mine)}`;
+      el.replaceChildren(...[1, 2].map(t => chip('t' + t + (t === mine ? ' me' : ''),
+        `${TEAM_ICON[t]} ${teamTotal(list, t)} · ` + list.filter(x => x.team === t).map(x => `${x.name} ${x.s}${x.out ? ' 🏳️' : ''}`).join(' + '))));
+    } else if (on) {
+      const list = roomScores(r).sort((a, b) => a.out - b.out || b.s - a.s);
       $('oppName').textContent = 'Hạng';
       $('oppScore').textContent = `${1 + list.filter(x => !x.out && x.s > score).length}/${list.length}`;
-      el.replaceChildren(...list.map(x => Object.assign(document.createElement('span'), {
-        className: (x.key === myKey ? 'me' : '') + (x.out ? ' out' : ''), textContent: `${x.name} ${x.s}`
-      })));
+      el.replaceChildren(...list.map(x => chip((x.key === myKey ? 'me' : '') + (x.out ? ' out' : ''), `${x.name} ${x.s}`)));
     }
     if (el.offsetHeight !== h) layout();
   }
 
-  function groupFinished(reason) {
+  function roomFinished(reason) {
     const r = room;
     $('endReason').textContent = { time: '⏰ Hết giờ!', stuck: '🤔 Hết nước đi!', perfect: '🏆 Dọn sạch bàn!' }[reason];
     $('endScore').textContent = score;
@@ -1515,27 +1588,43 @@
     settleRoom(r);
   }
 
+  const line = (cls, text) => Object.assign(document.createElement('span'), { className: 'grank' + (cls ? ' ' + cls : ''), textContent: text });
+
   async function settleRoom(r) {
     if (room !== r || r.done || !r.players || r.finals[myKey] == null) return;
     const pending = r.players.filter(p => r.finals[p.key] == null && !r.left.has(p.key));
     if (pending.length) return void ($('endRank').textContent = `Đang chờ ${pending.map(p => p.name).join(', ')} chơi xong…`);
     r.done = true;
-    const n = r.players.length;
-    const res = r.players.map(p => ({ key: p.key, name: p.name, score: r.finals[p.key] ?? r.scores[p.key] ?? 0, left: r.finals[p.key] == null }));
-    res.forEach(x => { x.pts = x.left ? 0 : n - 1 - res.filter(y => !y.left && y.score > x.score).length; });
-    res.sort((a, b) => a.left - b.left || b.score - a.score);
-    const me = res.find(x => x.key === myKey), place = n - me.pts;
-    const medal = i => ['🥇', '🥈', '🥉'][i - 1] || `#${i}`;
-    $('endReason').textContent = place === 1 ? '🏆 Bạn về nhất!' : `${medal(place)} Bạn về hạng ${place}/${n}`;
-    $('endInfo').replaceChildren(...res.map(x => Object.assign(document.createElement('span'), {
-      className: 'grank' + (x === me ? ' me' : ''),
-      textContent: `${x.left ? '🏳️' : medal(n - x.pts)} ${x.name} — ${x.score}${x.left ? ' (bỏ trận)' : ''} · +${x.pts}`
-    })));
-    $('endRank').textContent = `+${me.pts} điểm solo nhóm`;
+    const res = r.players.map(p => ({ key: p.key, name: p.name, team: p.team, score: r.finals[p.key] ?? r.scores[p.key] ?? 0, left: r.finals[p.key] == null }));
+    const me = res.find(x => x.key === myKey);
+    let table, row;
+    if (r.kind === 'team') {
+      // Leavers' last scores still count for their team, but they themselves get −1
+      const tot = t => res.filter(x => x.team === t).reduce((a, x) => a + x.score, 0), t1 = tot(1), t2 = tot(2);
+      res.forEach(x => { x.pts = x.left ? -1 : Math.sign(x.team === 1 ? t1 - t2 : t2 - t1); });
+      const d = Math.sign(me.team === 1 ? t1 - t2 : t2 - t1);
+      $('endReason').textContent = d > 0 ? '🏆 Đội bạn thắng!' : d < 0 ? '😢 Đội bạn thua!' : '🤝 Hoà!';
+      $('endInfo').replaceChildren(...[1, 2].flatMap(t => [
+        line(t === me.team ? 'me' : '', `${TEAM_ICON[t]} Đội ${t}: ${tot(t)} điểm` + (t === me.team ? ' (đội bạn)' : '')),
+        ...res.filter(x => x.team === t).map(x => line('', `   ${x.name} — ${x.score}${x.left ? ' (bỏ trận)' : ''}`))
+      ]));
+      $('endRank').textContent = me.pts > 0 ? '+1 điểm 2vs2' : me.pts < 0 ? '−1 điểm 2vs2' : 'Hoà: không cộng, không trừ';
+      table = 'team_matches'; row = x => ({ name: x.name, team: x.team, score: x.score, left: x.left });
+    } else {
+      const n = res.length;
+      res.forEach(x => { x.pts = x.left ? 0 : n - 1 - res.filter(y => !y.left && y.score > x.score).length; });
+      res.sort((a, b) => a.left - b.left || b.score - a.score);
+      const place = n - me.pts, medal = i => ['🥇', '🥈', '🥉'][i - 1] || `#${i}`;
+      $('endReason').textContent = place === 1 ? '🏆 Bạn về nhất!' : `${medal(place)} Bạn về hạng ${place}/${n}`;
+      $('endInfo').replaceChildren(...res.map(x => line(x === me ? 'me' : '',
+        `${x.left ? '🏳️' : medal(n - x.pts)} ${x.name} — ${x.score}${x.left ? ' (bỏ trận)' : ''} · +${x.pts}`)));
+      $('endRank').textContent = `+${me.pts} điểm solo nhóm`;
+      table = 'group_matches'; row = x => ({ name: x.name, score: x.score, left: x.left });
+    }
     try {
-      await lb.req('group_matches?on_conflict=id', {
+      await lb.req(table + '?on_conflict=id', {
         method: 'POST', headers: { Prefer: 'resolution=ignore-duplicates,return=minimal' },
-        body: JSON.stringify({ id: r.id, players: res.map(x => ({ name: x.name, score: x.score, left: x.left })) })
+        body: JSON.stringify({ id: r.id, players: res.map(row) })
       });
     } catch (e) {
       $('endRank').textContent += /HTTP 404/.test(e.message)
@@ -1595,8 +1684,9 @@
       if (!confirm('Rời trận bây giờ sẽ bị xử thua (−1 điểm solo). Vẫn rời?')) return;
       running = false; clearInterval(timer); endDrag(false); endSolo();
     }
-    if (running && mode === 'group') {
-      if (!confirm('Rời trận bây giờ sẽ bị tính hạng bét (0 điểm). Vẫn rời?')) return;
+    if (running && isRoom(mode)) {
+      if (!confirm(mode === 'team' ? 'Rời trận bây giờ bạn sẽ bị −1 điểm 2vs2. Vẫn rời?'
+        : 'Rời trận bây giờ sẽ bị tính hạng bét (0 điểm). Vẫn rời?')) return;
       running = false; clearInterval(timer); endDrag(false); leaveRoom();
     }
     if (running) { running = false; clearInterval(timer); }
